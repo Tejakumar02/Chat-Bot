@@ -42,21 +42,25 @@ MODEL_OPTIONS = [
     "openai/gpt-oss-120b",
 ]
 # Vision model can now be switched from secrets.toml without a code change.
-GEMINI_MODEL = st.secrets.get("GEMINI_MODEL", "gemini-2.5-flash")
-# Gemini counts "thinking" tokens inside max_output_tokens, so thinking gets its own budget
+GEMINI_MODEL = st.secrets.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+# FIX: Gemini 3 models use thinking_level; thinking_budget was for the retired 2.5 models.
+GEMINI_THINKING_LEVEL = "low"
+# Gemini counts "thinking" tokens inside max_output_tokens, so thinking gets extra room
 # on top of the admin "Max response tokens" (otherwise answers come back empty/truncated).
-GEMINI_THINKING_BUDGET = 1024
+GEMINI_THINKING_ROOM = 1024
 
 # all-MiniLM-L6-v2 truncates input after 256 word pieces, so chunks must stay below that
 # (~180 words) or most of each chunk is never embedded.
 CHUNK_WORDS = 180
 CHUNK_OVERLAP = 30
 TOP_K_CHUNKS = 5
+SUMMARY_CHUNKS = 10   # extra chunks, spread over the whole PDF, sent only for summaries
 
 # Groq free tier allows 8K tokens/minute per model; sending the whole chat every turn
 # eventually fails with "request too large". Keep only the most recent history.
 HISTORY_MAX_MESSAGES = 20
 HISTORY_CHAR_BUDGET = 12_000
+SUMMARY_HISTORY_CHARS = 4_000   # summaries send more PDF text, so they send less history
 
 MAX_IMAGE_BYTES = 15 * 1024 * 1024   # Gemini inline request limit is 20 MB (base64 adds ~33%)
 DEFAULT_TIMEZONE = "Asia/Kolkata"
@@ -1008,6 +1012,22 @@ def search_chunks(query, chunks, embeddings, n=TOP_K_CHUNKS):
     return [chunks[i] for i in top_indices]
 
 
+_SUMMARY_RE = re.compile(r"\b(?:summar(?:y|ies|i[sz]e|i[sz]ing)|overview|tl;?dr)\b", re.IGNORECASE)
+
+
+def is_summary_request(query):
+    """True when the user asks for a summary instead of one specific fact."""
+    return bool(_SUMMARY_RE.search(query or ""))
+
+
+def spread_chunks(chunks, n=SUMMARY_CHUNKS):
+    """Evenly spaced chunks from the first to the last, in document order."""
+    if len(chunks) <= n:
+        return list(chunks)
+    positions = np.linspace(0, len(chunks) - 1, n).round().astype(int)
+    return [chunks[i] for i in positions]
+
+
 # ---- DATE/TIME + WEB SEARCH UTILS ----
 def get_current_datetime_str():
     """Real current date/time in the user's browser timezone (falls back to IST)."""
@@ -1154,8 +1174,8 @@ def stream_gemini(prompt_text, image_bytes, mime_type, system_instruction, histo
             system_instruction=system_instruction,
             temperature=st.session_state.temperature,
             top_p=st.session_state.top_p,
-            max_output_tokens=st.session_state.num_predict + GEMINI_THINKING_BUDGET,
-            thinking_config=genai_types.ThinkingConfig(thinking_budget=GEMINI_THINKING_BUDGET),
+            max_output_tokens=st.session_state.num_predict + GEMINI_THINKING_ROOM,
+            thinking_config=genai_types.ThinkingConfig(thinking_level=GEMINI_THINKING_LEVEL),
         ),
     )
     text, finish, last_draw = "", None, 0.0
@@ -1700,7 +1720,16 @@ with st.chat_message("assistant"):
         doc_context = ""
         if selected_pdf and selected_pdf in current_pdf_store:
             store = current_pdf_store[selected_pdf]
-            doc_context = "\n\n".join(search_chunks(user_input, store["chunks"], store["embeddings"]))
+            picked = search_chunks(user_input, store["chunks"], store["embeddings"])
+            # FIX: a summary used to see only the 5 closest chunks, so it missed most of a long PDF.
+            if is_summary_request(user_input):
+                spread = spread_chunks(store["chunks"])
+                picked = spread + [c for c in picked if c not in spread]
+                history = build_history(history, char_budget=SUMMARY_HISTORY_CHARS)
+                if len(picked) < len(store["chunks"]):
+                    notes.append(f"📄 Summary based on {len(picked)} of {len(store['chunks'])} parts, "
+                                 "spread from the start to the end of the PDF.")
+            doc_context = "\n\n".join(picked)
 
         if selected_image and selected_image in current_image_store:
             img_data = current_image_store[selected_image]
