@@ -5,6 +5,7 @@ import re
 import time
 import uuid
 from datetime import datetime
+from itertools import groupby
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import fitz
@@ -54,12 +55,16 @@ GEMINI_THINKING_ROOM = 1024
 CHUNK_WORDS = 180
 CHUNK_OVERLAP = 30
 TOP_K_CHUNKS = 5
+TABLE_MIN_ROWS = 3    # this many rows with 2+ cells in a row count as a table
+TABLE_MAX_WORDS = 250 # a longer table is split between rows (the "|" signs count as words)
 SUMMARY_CHUNKS = 10   # extra chunks, spread over the whole PDF, sent only for summaries
 # FIX: at the normal temperature a summary mixed up two numbers from a paper.
 PDF_TEMPERATURE = 0.2
 PDF_RULES = (
     "Use only facts and numbers written in the context. Copy each number exactly, "
-    "together with what it measures. If the context does not have the answer, say so."
+    "together with what it measures. If the context does not have the answer, say so. "
+    "Tables have one row per line, with | between cells and - for an empty cell. Take a number "
+    "only from the row and column of the thing you name."
 )
 # FIX: with only PDF_RULES, the Summarize button returned a table of numbers, not a summary.
 SUMMARY_RULES = (
@@ -1000,19 +1005,86 @@ def load_pdf(data):
     with fitz.open(stream=data, filetype="pdf") as doc:
         if doc.needs_pass:
             raise ValueError("it is password-protected")
-        return "\n".join(page.get_text() for page in doc)
+        return "\n".join(rows_to_text(page_rows(page)) for page in doc)
+
+
+def page_rows(page):
+    """Text of a page as rows. A row is a list of cells (left, right, middle height, text)."""
+    rows = []
+    for block in page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)["blocks"]:
+        for line in block.get("lines", ()):
+            text = " ".join("".join(span["text"] for span in line["spans"]).split())
+            if not text:
+                continue
+            left, top, right, bottom = line["bbox"]
+            middle = (top + bottom) / 2
+            last = rows[-1][-1] if rows else None
+            if last and left >= last[1] and abs(middle - last[2]) < (bottom - top) / 2:
+                rows[-1].append((left, right, middle, text))  # same height, further right
+            else:
+                rows.append([(left, right, middle, text)])
+    return rows
+
+
+def rows_to_text(rows):
+    """One line per row. Table rows get "|" between cells, so numbers keep their row and column."""
+    lines = []
+    for has_cells, group in groupby(rows, key=lambda row: len(row) > 1):
+        group = list(group)
+        if has_cells and len(group) >= TABLE_MIN_ROWS:
+            columns = max(group, key=len)  # the fullest row shows where the columns are
+            lines += [table_line(row, columns) for row in group]
+        else:
+            lines += [" ".join(cell[3] for cell in row) for row in group]
+    return "\n".join(lines)
+
+
+def table_line(row, columns):
+    # a heading over two columns is written in both
+    placed = [[cell for cell in row if cell[0] < col[1] and cell[1] > col[0]] for col in columns]
+    if any(sum(cell in cells for cells in placed) not in (1, 2) for cell in row):
+        placed = [[cell] for cell in row]  # a cell fits no column, or too many: keep the row as it is
+    return " | ".join(" ".join(cell[3] for cell in cells) or "-" for cells in placed)
+
+
+def split_table(lines):
+    """A table as one piece, or as a few pieces that all start with its first line."""
+    pieces, current = [], []
+    for line in lines:
+        if len(current) > 1 and len(" ".join(current + [line]).split()) > TABLE_MAX_WORDS:
+            pieces.append(current)
+            current = [lines[0]]
+        current.append(line)
+    pieces.append(current)
+    return ["\n" + "\n".join(piece) + "\n" for piece in pieces]
 
 
 def chunk_text(text, chunk_words=CHUNK_WORDS, overlap=CHUNK_OVERLAP):
-    words = text.split()
-    if not words:
-        return []
-    step = max(1, chunk_words - overlap)
-    chunks = []
-    for start in range(0, len(words), step):
-        chunks.append(" ".join(words[start:start + chunk_words]))
-        if start + chunk_words >= len(words):
-            break
+    # FIX: tables were cut in half and lost their rows, so scores ended up with the wrong name.
+    pieces = []  # one word, or one whole table
+    for is_table, lines in groupby(text.split("\n"), key=lambda line: " | " in line):
+        if is_table:
+            pieces += split_table(list(lines))
+        else:
+            pieces += " ".join(lines).split()
+    chunks, current, size = [], [], 0
+    for piece in pieces:
+        words = len(piece.split())
+        if current and size + words > chunk_words:
+            chunks.append(" ".join(current))
+            # start the next chunk with the last few words of this one (e.g. a table's title)
+            kept, size = [], 0
+            for old in reversed(current):
+                size += len(old.split())
+                if size > overlap:
+                    size -= len(old.split())
+                    break
+                kept.insert(0, old)
+            current = kept
+        current.append(piece)
+        size += words
+    if current:
+        chunks.append(" ".join(current))
     return chunks
 
 
