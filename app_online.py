@@ -1294,7 +1294,7 @@ def chip_summarize():
         st.session_state.pending_message = "Please describe and summarize this image."
         st.session_state.chips_used = True
     else:
-        flash("Attach a PDF first (📎 in the chat box), then press Summarize.", ":material/attach_file:")
+        flash("Attach a PDF (📎 in the chat box) and press Enter. I'll summarize it for you.", ":material/attach_file:")
 
 
 def retry_failed():
