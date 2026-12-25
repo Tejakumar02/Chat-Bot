@@ -61,6 +61,13 @@ PDF_RULES = (
     "Use only facts and numbers written in the context. Copy each number exactly, "
     "together with what it measures. If the context does not have the answer, say so."
 )
+# FIX: with only PDF_RULES, the Summarize button returned a table of numbers, not a summary.
+SUMMARY_RULES = (
+    "Explain in plain words what the document is for, its main points (for a study: the method "
+    "and main results) and its conclusion, in 5 to 7 short bullet points. Do not use a table. "
+    "Use a number only if it is important. If the question asks for another length or format, "
+    "follow the question instead."
+)
 
 # Groq free tier allows 8K tokens/minute per model; sending the whole chat every turn
 # eventually fails with "request too large". Keep only the most recent history.
@@ -1761,7 +1768,8 @@ with st.chat_message("assistant"):
             if doc_context:
                 temperature = min(temperature, PDF_TEMPERATURE)
                 context = doc_context + (f"\n\nLive web results:\n{web_context}" if web_context else "")
-                last_turn = f"Use this context to answer. {PDF_RULES}\n\n{context}\n\nQuestion: {user_input}"
+                rules = f"{PDF_RULES} {SUMMARY_RULES}" if is_summary_request(user_input) else PDF_RULES
+                last_turn = f"Use this context to answer. {rules}\n\n{context}\n\nQuestion: {user_input}"
             elif web_context:
                 last_turn = (f"Use these live web search results to answer accurately:\n\n"
                              f"{web_context}\n\nQuestion: {user_input}")
