@@ -1141,6 +1141,7 @@ def stream_groq(model, messages, placeholder, acc, temperature):
         temperature=temperature,
         top_p=st.session_state.top_p,
         max_completion_tokens=st.session_state.num_predict,  # FIX: max_tokens is deprecated
+        reasoning_effort="low",  # FIX: long PDF prompts used the whole reply limit on thinking
     )
     raw, finish, last_draw = "", None, 0.0
     placeholder.markdown(THINKING_MD)
