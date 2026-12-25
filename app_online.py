@@ -55,6 +55,12 @@ CHUNK_WORDS = 180
 CHUNK_OVERLAP = 30
 TOP_K_CHUNKS = 5
 SUMMARY_CHUNKS = 10   # extra chunks, spread over the whole PDF, sent only for summaries
+# FIX: at the normal temperature a summary mixed up two numbers from a paper.
+PDF_TEMPERATURE = 0.2
+PDF_RULES = (
+    "Use only facts and numbers written in the context. Copy each number exactly, "
+    "together with what it measures. If the context does not have the answer, say so."
+)
 
 # Groq free tier allows 8K tokens/minute per model; sending the whole chat every turn
 # eventually fails with "request too large". Keep only the most recent history.
@@ -1012,7 +1018,13 @@ def search_chunks(query, chunks, embeddings, n=TOP_K_CHUNKS):
     return [chunks[i] for i in top_indices]
 
 
-_SUMMARY_RE = re.compile(r"\b(?:summar(?:y|ies|i[sz]e|i[sz]ing)|overview|tl;?dr)\b", re.IGNORECASE)
+_SUMMARY_RE = re.compile(
+    r"\b(?:"
+    r"summar(?:y|ies|i[sz]e[sd]?|i[sz]ing)|overview|tl;?dr|"
+    r"what(?:['’]s| is) (?:this|it|(?:this|the) (?:pdf|document|file|paper|report)) (?:all )?about"
+    r")\b",
+    re.IGNORECASE,
+)
 
 
 def is_summary_request(query):
@@ -1121,12 +1133,12 @@ def friendly_error(e):
 
 
 # ---- MODEL CALLS ----
-def stream_groq(model, messages, placeholder, acc):
+def stream_groq(model, messages, placeholder, acc, temperature):
     stream = get_groq_client().chat.completions.create(
         model=model,
         messages=messages,
         stream=True,
-        temperature=st.session_state.temperature,
+        temperature=temperature,
         top_p=st.session_state.top_p,
         max_completion_tokens=st.session_state.num_predict,  # FIX: max_tokens is deprecated
     )
@@ -1744,9 +1756,11 @@ with st.chat_message("assistant"):
                 effective_system_prompt, history, placeholder, acc,
             )
         else:
+            temperature = st.session_state.temperature
             if doc_context:
+                temperature = min(temperature, PDF_TEMPERATURE)
                 context = doc_context + (f"\n\nLive web results:\n{web_context}" if web_context else "")
-                last_turn = f"Use this context to answer:\n\n{context}\n\nQuestion: {user_input}"
+                last_turn = f"Use this context to answer. {PDF_RULES}\n\n{context}\n\nQuestion: {user_input}"
             elif web_context:
                 last_turn = (f"Use these live web search results to answer accurately:\n\n"
                              f"{web_context}\n\nQuestion: {user_input}")
@@ -1757,7 +1771,9 @@ with st.chat_message("assistant"):
                 + history
                 + [{"role": "user", "content": last_turn}]
             )
-            full_response, finish = stream_groq(selected_model, messages_to_send, placeholder, acc)
+            full_response, finish = stream_groq(
+                selected_model, messages_to_send, placeholder, acc, temperature,
+            )
     except Exception as e:
         error_text = friendly_error(e)
         _record_failure(error_text)
