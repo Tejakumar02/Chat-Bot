@@ -718,15 +718,25 @@ section[data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] button 
 
 .welcome-spacer { height: 65px; }
 
-/* ── MOBILE (phones ≤ 640px) ── */
-@media (max-width: 640px) {
-    /* 2.5rem side padding left only ~310px for text on a 390px phone */
-    [data-testid="stMain"] .block-container {
-        padding-left: 1rem !important;
-        padding-right: 1rem !important;
-        padding-bottom: 1rem !important;
+/* FIX: a wide table ran out of its bubble and off the screen; scroll it inside the bubble. */
+@media (max-width: 1024px) {
+    [data-testid="stChatMessage"] table {
+        display: block !important;
+        max-width: 100% !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch;
+    }
+}
+
+/* ── MOBILE (phones, upright or sideways) ── */
+@media (max-width: 640px), (max-width: 960px) and (max-height: 500px) {
+    /* FIX: newer Streamlit renamed the "stMain" test-id when a chat input is present, so rules
+       using it did nothing. The .stMain class exists in both versions. */
+    .stMain .block-container {
+        padding: 3.5rem 1rem 1rem !important;
     }
     [data-testid="stBottomBlockContainer"] {
+        padding-top: 0.5rem !important;
         padding-left: calc(1rem + var(--greeny-reserve, 0px)) !important;
         padding-right: 1rem !important;
     }
@@ -741,9 +751,36 @@ section[data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] button 
         font-size: 0.7rem;
     }
 
+    /* 28px header: the menu button was too small to tap */
+    [data-testid="stHeader"] { min-height: 44px !important; }
+    [data-testid="stExpandSidebarButton"],
+    [data-testid="stSidebarCollapseButton"] button {
+        width: 44px !important;
+        height: 44px !important;
+    }
+    [data-testid="stChatInputFileUploadButton"] button {
+        min-width: 40px !important;
+        min-height: 40px !important;
+    }
+
+    /* less empty space above the logo */
+    [data-testid="stSidebar"] > div:first-child { padding-top: 0.5rem !important; }
+
+    /* FIX: Streamlit stacks columns on phones, which put the delete icon under each chat title */
+    [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; }
+    [data-testid="stSidebar"] [data-testid="stColumn"] {
+        min-width: 0 !important;
+        flex: 1 1 0 !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stColumn"]:last-child { flex: 0 0 42px !important; }
+
+    /* same iOS zoom problem as the chat box */
+    [data-testid="stSidebar"] input,
+    [data-testid="stSidebar"] textarea { font-size: 16px !important; }
+
     .welcome-wrapper { margin-top: 20px; }
     .empty-title { font-size: 1.45rem; }
-    .welcome-spacer { height: 24px; }
+    .welcome-spacer { height: 40px; }
     .st-key-welcome_chips .stButton button { padding: 9px 14px !important; }
 
     [data-testid="stChatMessage"] { padding: 0.15rem 0 !important; }
@@ -971,7 +1008,20 @@ def new_chat():
     _reset_attachment_selection()
 
 
+def close_sidebar_on_phone():
+    """On a phone the sidebar covers the chat. The helper script closes it after the next rerun."""
+    # A new number each time changes the helper's HTML, so the browser runs the script again.
+    st.session_state.sidebar_close_count = st.session_state.get("sidebar_close_count", 0) + 1
+    st.session_state.close_sidebar = st.session_state.sidebar_close_count
+
+
+def new_chat_from_sidebar():
+    new_chat()
+    close_sidebar_on_phone()
+
+
 def select_chat(chat_id):
+    close_sidebar_on_phone()
     st.session_state.current_chat_id = chat_id
     st.session_state.chips_used = len(st.session_state.chats[chat_id]["messages"]) > 0
     st.session_state.confirm_delete = None
@@ -1472,7 +1522,8 @@ with st.sidebar:
     st.markdown('<div class="sidebar-label">Model</div>', unsafe_allow_html=True)
     st.selectbox("Model", MODEL_OPTIONS, key="selected_model", label_visibility="collapsed")
 
-    st.button("New chat", icon=":material/add:", key="new_chat_btn", width="stretch", on_click=new_chat)
+    st.button("New chat", icon=":material/add:", key="new_chat_btn", width="stretch",
+              on_click=new_chat_from_sidebar)
 
     st.markdown("<hr>", unsafe_allow_html=True)
     st.caption("Your Chats")
@@ -1644,6 +1695,7 @@ _bridge_cfg = {
     "uid": st.session_state.user_id if st.session_state.get("uid_cookie_needed") else None,
     "cookieName": UID_COOKIE,
     "focus": bool(st.session_state.focus_chat_input),
+    "closeSidebar": st.session_state.pop("close_sidebar", 0),
 }
 st.session_state.focus_chat_input = False
 with st.container(key="greeny_bridge"):
@@ -1674,7 +1726,7 @@ with st.container(key="greeny_bridge"):
             function place() {
                 var input = doc.querySelector('[data-testid="stChatInput"]');
                 if (!input) return;
-                var main = doc.querySelector('[data-testid="stMain"]');
+                var main = doc.querySelector('.stMain');
                 var minLeft = (main ? main.getBoundingClientRect().left : 0) + 8;
                 var r = input.getBoundingClientRect();
                 for (var i = 0; i < 4 && r.width; i++) {
@@ -1692,6 +1744,14 @@ with st.container(key="greeny_bridge"):
             }
             place();
             setInterval(place, 300);
+
+            // Streamlit lays the sidebar over the page up to 768px wide.
+            if (CFG.closeSidebar && window.parent.innerWidth <= 768) {
+                var sidebar = doc.querySelector('[data-testid="stSidebar"]');
+                var close = doc.querySelector('[data-testid="stSidebarCollapseButton"] button');
+                // A closed sidebar sits off-screen to the left.
+                if (sidebar && close && sidebar.getBoundingClientRect().right > 50) close.click();
+            }
 
             if (CFG.focus) {
                 setTimeout(function () {
