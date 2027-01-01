@@ -719,13 +719,11 @@ section[data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] button 
 .welcome-spacer { height: 65px; }
 
 /* FIX: a wide table ran out of its bubble and off the screen; scroll it inside the bubble. */
-@media (max-width: 1024px) {
-    [data-testid="stChatMessage"] table {
-        display: block !important;
-        max-width: 100% !important;
-        overflow-x: auto !important;
-        -webkit-overflow-scrolling: touch;
-    }
+[data-testid="stChatMessage"] table {
+    display: block !important;
+    max-width: 100% !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
 }
 
 /* ── MOBILE (phones, upright or sideways) ── */
@@ -749,18 +747,6 @@ section[data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] button 
         margin: 0 6px 0.8rem 0;
         padding: 3px 10px;
         font-size: 0.7rem;
-    }
-
-    /* 28px header: the menu button was too small to tap */
-    [data-testid="stHeader"] { min-height: 44px !important; }
-    [data-testid="stExpandSidebarButton"],
-    [data-testid="stSidebarCollapseButton"] button {
-        width: 44px !important;
-        height: 44px !important;
-    }
-    [data-testid="stChatInputFileUploadButton"] button {
-        min-width: 40px !important;
-        min-height: 40px !important;
     }
 
     /* less empty space above the logo */
@@ -791,8 +777,22 @@ section[data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] button 
         max-width: 100% !important;
         padding: 0.65rem 0.85rem !important;
     }
+}
 
-    /* touch targets: Apple/Google recommend ~44px */
+/* ── TOUCH TARGETS (phones and tablets): Apple/Google recommend ~44px ── */
+@media (max-width: 640px), (max-width: 960px) and (max-height: 500px), (pointer: coarse) {
+    /* 28px header: the menu button was too small to tap */
+    [data-testid="stHeader"] { min-height: 44px !important; }
+    [data-testid="stExpandSidebarButton"],
+    [data-testid="stSidebarCollapseButton"] button {
+        width: 44px !important;
+        height: 44px !important;
+    }
+    [data-testid="stChatInputFileUploadButton"] button {
+        min-width: 40px !important;
+        min-height: 40px !important;
+    }
+
     [data-testid="stSidebar"] [class*="st-key-select_"] .stButton button,
     [data-testid="stSidebar"] [class*="st-key-confirm_del_"] .stButton button {
         min-height: 42px !important;
@@ -1456,6 +1456,10 @@ for k, v in defaults.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
+# Streamlit opens the sidebar by itself above 768px, so close it once on page load too.
+if "sidebar_close_count" not in st.session_state:
+    close_sidebar_on_phone()
+
 # FIX: user_id used to be a brand-new uuid4() for every browser session, so load_chats()
 # never found anything after a refresh. It's now remembered in a browser cookie.
 if "user_id" not in st.session_state:
@@ -1745,8 +1749,10 @@ with st.container(key="greeny_bridge"):
             place();
             setInterval(place, 300);
 
-            // Streamlit lays the sidebar over the page up to 768px wide.
-            if (CFG.closeSidebar && window.parent.innerWidth <= 768) {
+            // Streamlit lays the sidebar over the page up to 768px wide. A phone held sideways
+            // can be wider, but the sidebar would take a third of its screen.
+            if (CFG.closeSidebar && window.parent.matchMedia(
+                    '(max-width: 768px), (max-width: 960px) and (max-height: 500px)').matches) {
                 var sidebar = doc.querySelector('[data-testid="stSidebar"]');
                 var close = doc.querySelector('[data-testid="stSidebarCollapseButton"] button');
                 // A closed sidebar sits off-screen to the left.
